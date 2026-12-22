@@ -1,0 +1,45 @@
+# Local secrets written by `elevenlabs onboard`
+/.env
+
+# Godot
+/.godot/
+/build/
+
+# Logs
+*.log
+
+# Blender sources and working files stay on the art PC (too big for git)
+*.blend
+*.blend1
+/tools/art/blender/tmp_*/
+
+# Renders for review, not used by the game
+/assets/renders/
+
+# Unit models the game doesn't load (the exe and web builds leave them out too)
+/assets/models/walker/walker.glb
+/assets/models/walker/walker.glb.import
+/assets/models/walker/walker_lod*
+/assets/models/walker/walker_walker_*
+/assets/models/walker/walker_W*
+/assets/models/runner/runner.glb
+/assets/models/runner/runner.glb.import
+/assets/models/runner/runner_lod*
+/assets/models/runner/runner_runner_*
+/assets/models/brute/brute.glb
+/assets/models/brute/brute.glb.import
+/assets/models/brute/brute_lod*
+/assets/models/brute/brute_brute_*
+/assets/models/spitter/spitter.glb
+/assets/models/spitter/spitter.glb.import
+/assets/models/spitter/spitter_lod*
+/assets/models/spitter/spitter_spitter_*
+/assets/models/bloater/bloater.glb
+/assets/models/bloater/bloater.glb.import
+/assets/models/bloater/bloater_lod*
+/assets/models/bloater/bloater_bloater_*
+/assets/models/survivor/survivor.glb
+/assets/models/survivor/survivor.glb.import
+/assets/models/survivor/survivor_lod*
+/assets/models/survivor/survivor_survivor_*
+*.blend.import
