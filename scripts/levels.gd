@@ -20,7 +20,9 @@ const ROW_GAP := 30.0
 ## Every walker and runner horde is this much bigger than its base count.
 const HORDE_MUL := 1.8
 ## Per-level horde size: level 1 is the warm-up, so its hordes are smaller.
-const EASE := [0.9, 1.0, 1.0]
+const EASE := [0.85, 1.35, 1.0]
+## Per level: the largest share of the squad one boss smash or charge can take.
+const SMASH := [0.33, 0.6, 0.6]
 
 
 static func count() -> int:
@@ -144,6 +146,7 @@ static func build(level: int) -> Dictionary:
 	return {
 		"name": NAMES[level], "events": ev, "start_squad": 5,
 		"boss": BOSSES[level], "length": d + 40.0, "toughen": 10.0 + level * 1.5, "ambient": 5.0 + level * 1.0,
+		"smash": SMASH[level],
 	}
 
 

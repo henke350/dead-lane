@@ -125,12 +125,35 @@ static func _collect_frames(node: Node, found: Dictionary) -> void:
 
 ## A whole model scene (boss, prop, scenery), or null if it is not made yet.
 static func scene(path: String) -> Node3D:
-	if not ResourceLoader.exists(path):
-		return null
-	var ps := load(path) as PackedScene
-	if ps == null:
-		return null
-	return ps.instantiate() as Node3D
+	var ps := packed(path)
+	return ps.instantiate() as Node3D if ps != null else null
+
+
+## Models kept loaded, so a cage or gate that comes into view never waits for the disk.
+static var _packed: Dictionary = {}
+
+
+static func packed(path: String) -> PackedScene:
+	if not _packed.has(path):
+		if ResourceLoader.load_threaded_get_status(path) != ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+			_packed[path] = ResourceLoader.load_threaded_get(path) as PackedScene
+		else:
+			_packed[path] = load(path) as PackedScene if ResourceLoader.exists(path) else null
+	return _packed[path]
+
+
+## Starts loading a big model in the background; scene() picks it up when it is needed.
+static func load_ahead(path: String) -> void:
+	if not _packed.has(path) and ResourceLoader.exists(path):
+		ResourceLoader.load_threaded_request(path)
+
+
+## Forgets a big model (a boss) once its level is over. A load still running is finished
+## first: leaving the game in the middle of one can crash it.
+static func forget(path: String) -> void:
+	if not _packed.has(path) and ResourceLoader.load_threaded_get_status(path) != ResourceLoader.THREAD_LOAD_INVALID_RESOURCE:
+		ResourceLoader.load_threaded_get(path)
+	_packed.erase(path)
 
 
 ## Meshes for weapon effects drawn as crowds: minigun tracers, rockets and their smoke.

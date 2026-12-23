@@ -1,11 +1,15 @@
 ﻿extends SceneTree
 ## Headless playthrough of every level with the bot.
-## Run: godot --headless --path . -s tests/run_sim.gd
+## Run: godot --headless --path . -s tests/run_sim.gd [-- LEVEL]
 
 
 func _init() -> void:
 	var failed := false
+	# After `--`, a level number (1-3) plays just that level, so the three can run side by side.
+	var only := OS.get_cmdline_user_args()
 	for level in Levels.count():
+		if not only.is_empty() and int(only[0]) != level + 1:
+			continue
 		for seed_value in [1, 2, 3]:
 			var sim := Sim.new(Levels.build(level), seed_value)
 			var peak := 0

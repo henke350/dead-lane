@@ -12,6 +12,9 @@ signal telegraph_fired(tg: Dictionary)
 signal powerup_collected(kind: String)
 signal cage_opened(t: Target)
 signal gate_passed(good: bool)
+## What the squad got from the gate it took: soldiers gained or lost, and the damage gained
+## from soldiers it had no room for.
+signal gate_taken(t: Target, soldiers: int, surplus_dmg: float)
 signal finished(won: bool)
 signal bomb_thrown(b: Dictionary)
 signal bomb_landed(pos: Vector3)
@@ -23,6 +26,9 @@ const ROAD_HW := 5.0
 const SPEED := 8.0
 const SPAWN_AHEAD := 48.0
 const MAX_SQUAD := 80
+## A full squad has no room for more soldiers; each one it can't take adds this much damage
+## instead, so soldier gates are still worth something at the cap.
+const SURPLUS_DMG := 0.005
 const LANES := 3
 const LANE_W := ROAD_HW * 2.0 / LANES
 const COLS := 6  # keeps the formation about one lane wide
@@ -33,6 +39,10 @@ const BULLET_SPEED := 32.0
 const BULLET_RANGE := 26.0  # short, so the fight happens close where you can see it
 const FAN := 3.5
 const BIN_W := 0.5
+## Targets are sorted into a grid of BIN_W x 1 m cells each step, so a bullet only checks what
+## is right in front of it. The grid covers the road from GRID_Z0 to GRID_Z0 + GRID_ROWS.
+const GRID_Z0 := -34.0  # past BULLET_RANGE: a bullet that pierces a brute comes out behind it
+const GRID_ROWS := 44
 const BOSS_HOLD_Z := -14.0
 ## Below this share of health a boss switches to its second phase.
 const BOSS_PHASE2_AT := 0.5
@@ -126,7 +136,8 @@ var _dirty: bool = false
 var _tg_id: int = 0
 var _bomb_id: int = 0
 var _later_q: Array = []  # each: [time, Callable]
-var _bins: Array = []
+var _bins: Array[Array] = []  # grid cells, row by row
+var _bins_used: PackedInt32Array = []  # cells filled last step, to empty again
 
 
 func _init(level: Dictionary, seed_value: int = 1) -> void:
@@ -137,7 +148,7 @@ func _init(level: Dictionary, seed_value: int = 1) -> void:
 	for i in n:
 		mem.append(_slot(i, n))
 	var nb := int(ROAD_HW * 2.0 / BIN_W) + 1
-	for i in nb:
+	for i in nb * GRID_ROWS:
 		_bins.append([])
 
 
@@ -360,11 +371,15 @@ func _update_members(dt: float) -> void:
 		mem[i] = mem[i].lerp(_slot(i, n), k)
 
 
-func _add_members(n: int) -> void:
+## Returns the damage gained from soldiers there was no room for.
+func _add_members(n: int) -> float:
+	var surplus := maxi(0, n - (MAX_SQUAD - mem.size())) * SURPLUS_DMG
+	dmg += surplus
 	for i in n:
 		if mem.size() >= MAX_SQUAD:
 			break
 		mem.append(Vector2(squad_x + rng.randf_range(-0.4, 0.4), depth() + 0.6))
+	return surplus
 
 
 ## Removes members from the back row; used by gates, ignores the shield.
@@ -422,6 +437,11 @@ func _fire(dt: float) -> void:
 				_damage(t, 30.0 * dmg * dt)
 				firing_weapon = true
 		if firing_weapon:
+			# The jet replaces the rifles, so it has to shoot gates up as well.
+			for t in targets:
+				if t.alive and t.solid and t.kind == "gate" and t.z <= 0.5 and t.z >= -FLAME_REACH \
+						and absf(t.x - squad_x) <= t.hw:
+					_damage(t, 30.0 * dmg * dt)
 			return
 	# Heavy weapons only open up when something is in range; otherwise the rifles
 	# carry on and the ammo is saved.
@@ -455,15 +475,24 @@ func _target_ahead() -> bool:
 
 
 func _update_bullets(dt: float) -> void:
-	var nb := _bins.size()
-	for b in _bins:
-		(b as Array).clear()
+	@warning_ignore("integer_division")
+	var nb := _bins.size() / GRID_ROWS
+	for c in _bins_used:
+		_bins[c].clear()
+	_bins_used.clear()
+	if bx.is_empty():
+		return
 	for t in targets:
-		if t.alive and t.solid:
+		if t.alive and t.solid and t.z + t.hd >= GRID_Z0 and t.z - t.hd < GRID_Z0 + GRID_ROWS:
 			var lo := clampi(int((t.x - t.hw + ROAD_HW) / BIN_W), 0, nb - 1)
 			var hi := clampi(int((t.x + t.hw + ROAD_HW) / BIN_W), 0, nb - 1)
-			for b in range(lo, hi + 1):
-				(_bins[b] as Array).append(t)
+			var r0 := clampi(int(t.z - t.hd - GRID_Z0), 0, GRID_ROWS - 1)
+			var r1 := clampi(int(t.z + t.hd - GRID_Z0), 0, GRID_ROWS - 1)
+			for r in range(r0, r1 + 1):
+				for c in range(r * nb + lo, r * nb + hi + 1):
+					if _bins[c].is_empty():
+						_bins_used.append(c)
+					_bins[c].append(t)
 	var step_z := BULLET_SPEED * dt
 	var i := 0
 	while i < bx.size():
@@ -473,15 +502,20 @@ func _update_bullets(dt: float) -> void:
 		var z1 := z0 - step_z
 		var hit: Target = null
 		var best_z := -INF
-		var bin: Array = _bins[clampi(int((x + ROAD_HW) / BIN_W), 0, nb - 1)]
-		for t: Target in bin:
-			if t.alive and t.solid and absf(x - t.x) <= t.hw \
-					and z1 <= t.z + t.hd and z0 >= t.z - t.hd and t.z > best_z:
-				best_z = t.z
-				hit = t
+		var col := clampi(int((x + ROAD_HW) / BIN_W), 0, nb - 1)
+		var row1 := clampi(int(z1 - GRID_Z0), 0, GRID_ROWS - 1)
+		var row0 := clampi(int(z0 - GRID_Z0), 0, GRID_ROWS - 1)
+		for r in range(row1, row0 + 1):
+			for t: Target in _bins[r * nb + col]:
+				if t.alive and t.solid and absf(x - t.x) <= t.hw \
+						and z1 <= t.z + t.hd and z0 >= t.z - t.hd and t.z > best_z:
+					best_z = t.z
+					hit = t
 		if hit != null:
 			if brocket[i] == 1:
 				_blast(Vector2(x, hit.z), ROCKET_RADIUS, 3.0 * dmg, false)
+				if hit.kind == "gate":
+					_damage(hit, 3.0 * dmg)  # blasts pass gates by; a direct hit counts
 				_remove_bullet(i)
 			elif hit.is_zombie and bpierce[i] > 0:
 				# Pierce: hurt it and carry on past it.
@@ -536,11 +570,10 @@ func _damage(t: Target, amount: float) -> void:
 				t.hits -= GATE_HITS_PER_POINT
 				t.v = mini(t.v + 1, GATE_MAX)
 		"cage":
-			t.hits += amount
-			while t.hits >= GATE_HITS_PER_POINT and t.v < 0:
-				t.hits -= GATE_HITS_PER_POINT
-				t.v += 1
-			if t.v >= 0:
+			if t.free:
+				return
+			t.hp -= amount
+			if t.hp <= 0.0:
 				t.solid = false
 				t.free = true
 				cage_opened.emit(t)
@@ -633,6 +666,8 @@ func _update_targets(dt: float) -> void:
 func _pass_gate(t: Target) -> void:
 	if _is_pick(t):
 		_used_pairs[t.pair] = true
+		var before := mem.size()
+		var surplus := 0.0
 		if t.cost > 0:
 			_remove_members(t.cost)
 		match t.op:
@@ -642,7 +677,7 @@ func _pass_gate(t: Target) -> void:
 				else:
 					_remove_members(-t.v)
 			"mul":
-				_add_members(mem.size() * (t.v - 1))
+				surplus = _add_members(mem.size() * (t.v - 1))
 			"dmg":
 				dmg += t.v / 10.0
 			"rate":
@@ -653,10 +688,11 @@ func _pass_gate(t: Target) -> void:
 				shield += t.v
 			_:
 				if t.v >= 0:
-					_add_members(t.v)
+					surplus = _add_members(t.v)
 				else:
 					_remove_members(-t.v)
 		gate_passed.emit(t.free if t.op == "lock" else (t.op != "add" or t.v >= 0))
+		gate_taken.emit(t, mem.size() - before, surplus)
 		_remove(t)
 	else:
 		_pass_by(t)
@@ -930,10 +966,14 @@ func _update_telegraphs(dt: float) -> void:
 			"circle":
 				_kill_members_in_circle(Vector2(float(tg["x"]), float(tg["z"])), float(tg["r"]))
 			"lanes":
+				# One smash takes at most this share of the squad, so a single late dodge hurts
+				# without ending the run.
 				var lanes: Array = tg["lanes"]
+				var left := int(ceil(mem.size() * float(level_def.get("smash", 1.0))))
 				for m in range(mem.size() - 1, -1, -1):
-					if m < mem.size() and lanes.has(lane_of(mem[m].x)):
+					if left > 0 and m < mem.size() and lanes.has(lane_of(mem[m].x)):
 						_lose_member(m)
+						left -= 1
 		telegraph_fired.emit(tg)
 
 

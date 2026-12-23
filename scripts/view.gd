@@ -40,6 +40,9 @@ var _buildings: Array[Node3D] = []
 var _road_tiles: Array[Node3D] = []
 const ROAD_TILES := 9
 var _count_label: Label3D
+var _count_shown: int = -1
+var _count_pulse: float = 0.0  # 1 when the head count has just changed, falling to 0
+var _count_up: bool = true
 var _shake: float = 0.0
 var _cam_x: float = 0.0
 var _cam_base: Vector3
@@ -52,6 +55,8 @@ var _flame_light: OmniLight3D
 var _muzzle: OmniLight3D
 var _bombs: Dictionary = {}  # bomb id -> [bomb node, landing ring]
 var _boss_y: float = 0.0  # the Brood Mother sinks into the road when she burrows
+var _enraged: bool = false
+var _flash_mesh: SphereMesh  # one ball shared by every flash
 var _rage_mat: StandardMaterial3D  # red glow laid over an enraged boss
 
 
@@ -121,6 +126,7 @@ func _ready() -> void:
 	sim.telegraph_added.connect(_on_telegraph_added)
 	sim.telegraph_fired.connect(_on_telegraph_fired)
 	sim.cage_opened.connect(_on_cage_opened)
+	sim.gate_taken.connect(_on_gate_taken)
 	sim.powerup_collected.connect(_on_powerup)
 	sim.bomb_thrown.connect(_on_bomb_thrown)
 	sim.bomb_landed.connect(_on_bomb_landed)
@@ -129,6 +135,42 @@ func _ready() -> void:
 	sim.boss_surfaced.connect(_on_boss_surfaced)
 	for t in sim.targets:
 		_on_target_added(t)
+	_warm_up()
+
+
+## Puts one of everything that turns up during the run into the scene for a moment, far down in
+## the fog, so models load and shaders compile now and not in the middle of a fight.
+func _warm_up() -> void:
+	Art.load_ahead("res://assets/models/%s.glb" % _boss_path())
+	var warm := Node3D.new()
+	warm.position = Vector3(0, -30.0, -70.0)
+	var paths := ["props/barrier", "props/cage", "props/gate_frame"]
+	for power in Levels.POWERS:
+		paths.append("props/pu_%s" % power)
+	for p: String in paths:
+		var m := Art.scene("res://assets/models/%s.glb" % p)
+		if m != null:
+			warm.add_child(m)
+	for mat: Material in [Art.mat(Color.RED, 0.0, 0.5), Art.mat(Color.RED, 8.0), Art.mat(Color.RED)]:
+		warm.add_child(_box(Vector3.ONE, mat, Vector3.ZERO))
+	# Letters are drawn once per size: numbers for the big signs, words for the small ones.
+	var words := "ABCDEFGHIKLMOPQRSTUX abcdefghiklmnoprstuvw 0123456789+-.%:"
+	for size in [58, 60, 70, 80, 90, 110, 130, 150]:
+		var l := _label(words if size <= 90 else "0123456789+-x", size, Color.WHITE)
+		l.pixel_size = 0.00001  # labels show through everything, so make these too small to see
+		warm.add_child(l)
+	warm.add_child(OmniLight3D.new())
+	add_child(warm)
+	get_tree().create_timer(0.5).timeout.connect(warm.queue_free)
+
+
+func _boss_path() -> String:
+	var b: String = sim.level_def["boss"]
+	return "%s/%s" % [b, b]
+
+
+func _exit_tree() -> void:
+	Art.forget("res://assets/models/%s.glb" % _boss_path())
 
 
 func _build_world() -> void:
@@ -159,7 +201,9 @@ func _build_world() -> void:
 	sun.light_color = Color(1.0, 0.82, 0.65)
 	sun.light_energy = 1.25
 	sun.shadow_enabled = not low
-	sun.directional_shadow_max_distance = 70.0
+	# Two shadow bands over the part of the road where the fight is: half the cost of four over 70 m.
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 45.0
 	add_child(sun)
 
 	cam = Camera3D.new()
@@ -221,6 +265,9 @@ func _build_world() -> void:
 			real.rotation.y = -s * PI * 0.5
 			real.scale = Vector3.ONE * rng.randf_range(1.3, 1.9)
 			real.position = Vector3(s * rng.randf_range(11.0, 13.0), -6.0, 20.0 - (i / 2) * 12.0)
+			# The detailed facades cost a third of the frame as shadow casters and shade little of the road.
+			for mi: MeshInstance3D in real.find_children("*", "MeshInstance3D", true, false):
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(real)
 			_buildings.append(real)
 			continue
@@ -304,6 +351,15 @@ func sync(dt: float) -> void:
 	_count_label.text = str(n)
 	_count_label.position = Vector3(sim.squad_x, 2.6, -0.6)
 	_count_label.visible = n > 0
+	# The head count swells and tints when it changes: green for more, red for fewer.
+	if n != _count_shown:
+		if _count_shown >= 0:
+			_count_up = n > _count_shown
+			_count_pulse = 1.0
+		_count_shown = n
+	_count_pulse = maxf(0.0, _count_pulse - dt * 3.0)
+	_count_label.scale = Vector3.ONE * (1.0 + 0.3 * _count_pulse)
+	_count_label.modulate = Color.WHITE.lerp(Color(0.45, 1.0, 0.5) if _count_up else Color(1.0, 0.35, 0.3), _count_pulse)
 
 	# zombies
 	for t in sim.targets:
@@ -371,10 +427,24 @@ func sync(dt: float) -> void:
 						# Falls out of the gate onto the road, then bobs there.
 						var floor_y := 0.45 + sin(t.age * 4.0) * 0.15
 						icon.position.y = maxf(floor_y, icon.position.y - dt * 9.0)
+				if t.passed:
+					# Not taken: it stays, but faded, so it reads as gone by and hides less of the squad.
+					gc.a *= 0.35
+					lbl.modulate.a = 0.45
+					lbl.outline_modulate.a = 0.45
+					if t.op == "lock":
+						# The power-up and its name would cover the squad and the head count.
+						(node.get_node("I") as Node3D).visible = false
+						(node.get_node("N") as Node3D).visible = false
 				pmat.albedo_color = gc
 			"barrier":
 				(node.get_node("L") as Label3D).text = str(int(ceil(t.hp)))
 			"cage":
+				if t.passed:
+					# Not taken: its signs would cover the squad's head count as it goes by.
+					(node.get_node("N") as Node3D).visible = false
+					if not t.free:
+						(node.get_node("L") as Node3D).visible = false
 				if t.free:
 					var icon: Node3D = node.get_node("I")
 					icon.rotation.y += dt * 3.0
@@ -386,7 +456,7 @@ func sync(dt: float) -> void:
 				var down := t.state == "burrow"
 				_boss_y = move_toward(_boss_y, -9.0 if down else 0.0, dt * (9.0 if down else 22.0))
 				node.position.y = _boss_y + sin(t.age * 2.0) * 0.1
-				if _rage_mat != null:
+				if _enraged and _rage_mat != null:
 					_rage_mat.albedo_color.a = 0.16 + 0.1 * sin(t.age * 9.0)
 
 	# telegraphs pulse faster as they are about to land
@@ -580,6 +650,7 @@ func _on_target_added(t: Target) -> void:
 				model.scale = Vector3.ONE * BOSS_SCALE
 				node.add_child(model)
 				_play_anim(model, "Idle", true)
+				_add_rage_glow(node)
 				node.position = Vector3(t.x, 0, t.z)
 				add_child(node)
 				_nodes[t] = node
@@ -646,6 +717,41 @@ func _on_cage_opened(t: Target) -> void:
 		_flash(Vector3(t.x, 1.2, t.z), 2.2, Color(1.0, 0.85, 0.3))
 
 
+## A line of text over the squad saying what the gate it took gave or cost.
+func _on_gate_taken(t: Target, soldiers: int, surplus_dmg: float) -> void:
+	var parts: Array[String] = []
+	if soldiers != 0:
+		parts.append("%+d" % soldiers)
+	if surplus_dmg > 0.0:
+		parts.append("FULL SQUAD: DMG +%.2f" % surplus_dmg)
+	var good := soldiers >= 0
+	match t.op:
+		"dmg":
+			parts.append("DAMAGE +%.1f" % (t.v / 10.0))
+			good = true
+		"rate":
+			parts.append("FIRE RATE +%d%%" % t.v)
+			good = true
+		"pierce":
+			parts.append("PIERCE +%d" % t.v)
+			good = true
+		"shield":
+			parts.append("SHIELD +%d" % t.v)
+			good = true
+	if parts.is_empty():
+		return
+	var l := _label("\n".join(parts), 90, Color(0.5, 1.0, 0.55) if good else Color(1.0, 0.35, 0.3))
+	l.position = Vector3(sim.squad_x, 4.2, -0.6)
+	l.render_priority = 4
+	l.outline_render_priority = 3
+	add_child(l)
+	var tw := create_tween().set_parallel(true)
+	tw.tween_property(l, "position:y", 6.2, 1.1).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_QUAD)
+	tw.tween_property(l, "modulate:a", 0.0, 0.4).set_delay(0.7)
+	tw.tween_property(l, "outline_modulate:a", 0.0, 0.4).set_delay(0.7)
+	tw.chain().tween_callback(l.queue_free)
+
+
 func _on_powerup(kind: String) -> void:
 	_flash(Vector3(sim.squad_x, 1.0, 0.5), 3.0, Art.POWER_COLOR[kind])
 	if kind == "airstrike":
@@ -673,18 +779,23 @@ func _on_boss_enraged(t: Target) -> void:
 	if not _nodes.has(t):
 		return
 	var node: Node3D = _nodes[t]
-	_rage_mat = StandardMaterial3D.new()
-	_rage_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_rage_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_rage_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	_rage_mat.albedo_color = Color(1.0, 0.12, 0.05, 0.2)
-	for mi: MeshInstance3D in node.find_children("*", "MeshInstance3D", true, false):
-		mi.material_overlay = _rage_mat
+	_enraged = true
 	if t.boss_kind == "colossus":
 		var model := node.get_node_or_null("M") as Node3D
 		if model != null:
 			create_tween().tween_property(model, "scale", Vector3.ONE * BOSS_SCALE * 1.12, 1.2) \
 					.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+## The glow is on the boss from the start, unseen, so its shader is ready when the boss rages.
+func _add_rage_glow(node: Node3D) -> void:
+	_rage_mat = StandardMaterial3D.new()
+	_rage_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_rage_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_rage_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_rage_mat.albedo_color = Color(1.0, 0.12, 0.05, 0.0)
+	for mi: MeshInstance3D in node.find_children("*", "MeshInstance3D", true, false):
+		mi.material_overlay = _rage_mat
 
 
 func _on_boss_burrowed(t: Target) -> void:
@@ -890,12 +1001,13 @@ func _update_weapon_fx(_dt: float) -> void:
 ## A quick expanding, fading ball of light.
 func _flash(pos: Vector3, radius: float, color: Color) -> void:
 	var mi := MeshInstance3D.new()
-	var s := SphereMesh.new()
-	s.radius = 1.0
-	s.height = 2.0
-	s.radial_segments = 12
-	s.rings = 6
-	mi.mesh = s
+	if _flash_mesh == null:
+		_flash_mesh = SphereMesh.new()
+		_flash_mesh.radius = 1.0
+		_flash_mesh.height = 2.0
+		_flash_mesh.radial_segments = 12
+		_flash_mesh.rings = 6
+	mi.mesh = _flash_mesh
 	var m := Art.mat(color, 0.0, 0.8)
 	mi.material_override = m
 	mi.position = pos

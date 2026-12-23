@@ -14,6 +14,9 @@ const VOLUME := {"shot": -14.0, "zombie_die": -12.0, "soldier_lost": -8.0, "ambi
 const GAP := {"shot": 0.07, "zombie_die": 0.08, "soldier_lost": 0.12, "explosion": 0.15,
 		"rocket_launch": 0.16, "rocket_boom": 0.12, "spit": 0.3, "boss_warn": 0.5, "gate_good": 0.1}
 
+## Music and sound effects play on their own buses, so each can be switched off by itself.
+const BUSES: Array[String] = ["Music", "Effects"]
+
 var sim: Sim
 var _streams: Dictionary = {}
 var _pool: Array[AudioStreamPlayer] = []
@@ -27,20 +30,35 @@ var _level_music: AudioStreamPlayer
 var _boss_music: AudioStreamPlayer
 
 
+static func set_on(bus: String, on: bool) -> void:
+	var i := AudioServer.get_bus_index(bus)
+	if i < 0:
+		i = AudioServer.bus_count
+		AudioServer.add_bus(i)
+		AudioServer.set_bus_name(i, bus)
+	AudioServer.set_bus_mute(i, not on)
+
+
 func _ready() -> void:
 	for i in 16:
 		var p := AudioStreamPlayer.new()
+		p.bus = "Effects"
 		add_child(p)
 		_pool.append(p)
 	for n in LOOPS:
 		var s := _stream(n)
 		if s != null:
 			var p := AudioStreamPlayer.new()
+			p.bus = "Effects"
 			p.stream = s
 			p.volume_db = VOLUME.get(n, -6.0)
 			add_child(p)
 			_loops[n] = p
 	_loop("ambience", true)
+	# Load every effect now, so the first play of one never causes a hitch.
+	for f in ResourceLoader.list_directory(DIR):
+		if f.ends_with(".mp3"):
+			_stream(f.get_basename())
 	var level := Levels.BOSSES.find(String(sim.level_def["boss"]))
 	_level_music = _music_player("level%d" % (level + 1))
 	_boss_music = _music_player("boss_%s" % sim.level_def["boss"])
@@ -88,6 +106,7 @@ func _music_player(n: String) -> AudioStreamPlayer:
 		return null
 	s.loop = true
 	var p := AudioStreamPlayer.new()
+	p.bus = "Music"
 	p.stream = s
 	p.volume_db = -60.0
 	add_child(p)

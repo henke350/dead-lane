@@ -14,13 +14,15 @@ A browser version (phone, tablet or PC) is being tested on itch.io and isn't pub
 | Power-up weapon | hold Space or right mouse | hold FIRE |
 | Bomb | E or left click | tap BOMB |
 | Pause | Esc | II button |
+| Main menu button | Enter | tap it |
 
 ## Run and build
 
 - Open the folder in Godot 4.7.2, or run `godot --path .`.
 - Windows exe: `godot --headless --path . --export-release "Windows Desktop" build/windows/Deadlane.exe`.
 - Browser version and itch.io upload: see [docs/WEB.md](docs/WEB.md).
-- Tests: `godot --headless --path . -s tests/run_sim.gd` (also `run_rows`, `run_trigger`, `run_bomb`, `run_boss`).
+- Tests: `godot --headless --path . -s tests/run_sim.gd` (also `run_rows`, `run_trigger`, `run_bomb`,
+  `run_boss`, `run_targets`).
 
 ## Layout
 

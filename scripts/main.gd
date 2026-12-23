@@ -16,6 +16,8 @@ var audio: GameAudio
 var level: int = 0
 var state: String = "title"  # title, play, pause, end
 var bests: Array[int] = [0, 0, 0]
+var _sound_on := {"Music": true, "Effects": true}
+var _demo_level: int = 0  # the level playing itself behind the title
 var _use_mouse: bool = true
 ## Touch play (phones, tablets): a finger anywhere steers, buttons throw bombs and fire.
 var _touch: bool = false
@@ -49,6 +51,11 @@ func _ready() -> void:
 		if state == "play" and not _autoplay:
 			sim.throw_bomb())
 	hud.pause_tapped.connect(_pause)
+	hud.sound_toggled.connect(func(bus: String) -> void:
+		_sound_on[bus] = not _sound_on[bus]
+		_apply_sound()
+		_save())
+	_apply_sound()
 	# Phones and tablets get touch controls from the start; a PC switches on its first touch.
 	# --touch (or ?touch in a browser address) forces them, and lets the mouse press them.
 	var force_touch := OS.get_cmdline_user_args().has("--touch")
@@ -116,10 +123,29 @@ func _notification(what: int) -> void:
 			_pause()
 
 
+func _apply_sound() -> void:
+	for bus: String in _sound_on:
+		GameAudio.set_on(bus, _sound_on[bus])
+	hud.show_sound(_sound_on)
+
+
 func _title() -> void:
 	_clear()
 	state = "title"
 	hud.show_title(bests)
+	if Art.low_quality() or OS.has_feature("web"):
+		return  # a plain title: in a browser the demo would hold the page up for several seconds
+	# The game plays itself, silently, behind the title. Show the title before loading it.
+	for i in 2:
+		await get_tree().process_frame
+	if state != "title" or sim != null:
+		return
+	sim = Sim.new(Levels.build(_demo_level), randi())
+	_demo_level = (_demo_level + 1) % Levels.count()
+	view = GameView.new()
+	view.sim = sim
+	add_child(view)
+	move_child(hud, -1)
 
 
 func _clear() -> void:
@@ -138,6 +164,9 @@ func _start(i: int) -> void:
 	sim = Sim.new(Levels.build(i), randi())
 	sim.finished.connect(_on_finished)
 	sim.boss_enraged.connect(func(t: Target) -> void: hud.boss_phase2(t.boss_kind))
+	sim.target_added.connect(func(t: Target) -> void:
+		if t.kind == "boss":
+			hud.boss_intro(t.boss_kind))
 	sim.gate_passed.connect(func(_good: bool) -> void:
 		if _shot_event == "gate" and _event_at < 0.0 and sim.time > 8.0:
 			_event_at = _clock)
@@ -166,15 +195,16 @@ func _resume() -> void:
 	hud.show_play(level)
 
 
-func _on_finished(won: bool) -> void:
+func _on_finished(_won: bool) -> void:
 	state = "end"
 	var final_score := sim.score
-	if final_score > bests[level] and not _autoplay:
+	var new_best := final_score > bests[level] and not _autoplay
+	if new_best:
 		bests[level] = final_score
 		_save()
 	await get_tree().create_timer(1.2).timeout
 	if state == "end":
-		hud.show_end(won, level, final_score, bests[level])
+		hud.show_end(sim, level, new_best, bests[level])
 
 
 func _process(delta: float) -> void:
@@ -229,6 +259,14 @@ func _process(delta: float) -> void:
 				_tn = 0
 	elif state == "end":
 		view.sync(minf(delta, 1.0 / 30.0) * 0.0)
+	elif state == "title":
+		var dt := minf(delta, 1.0 / 30.0)
+		if Bot.bomb(sim):
+			sim.throw_bomb()
+		sim.step(dt, Bot.steer(sim))
+		view.sync(dt)
+		if sim.over:
+			_title()
 
 
 func _steer() -> float:
@@ -279,6 +317,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if bomb_pressed and state == "play" and not _autoplay and not _touch:
 		sim.throw_bomb()
 	elif event is InputEventKey and event.pressed and not event.echo \
+			and (event as InputEventKey).physical_keycode in [KEY_ENTER, KEY_KP_ENTER] and state != "play":
+		hud.press_default()
+	elif event is InputEventKey and event.pressed and not event.echo \
 			and (event as InputEventKey).physical_keycode == KEY_ESCAPE:
 		if state == "play":
 			_pause()
@@ -291,10 +332,14 @@ func _load() -> void:
 	if cfg.load(SAVE_PATH) == OK:
 		for i in bests.size():
 			bests[i] = int(cfg.get_value("best", str(i), 0))
+		for bus: String in _sound_on:
+			_sound_on[bus] = bool(cfg.get_value("sound", bus, true))
 
 
 func _save() -> void:
 	var cfg := ConfigFile.new()
 	for i in bests.size():
 		cfg.set_value("best", str(i), bests[i])
+	for bus: String in _sound_on:
+		cfg.set_value("sound", bus, _sound_on[bus])
 	cfg.save(SAVE_PATH)

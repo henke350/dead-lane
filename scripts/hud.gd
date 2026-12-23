@@ -7,6 +7,7 @@ signal resume_game
 signal back_to_title
 signal bomb_tapped
 signal pause_tapped
+signal sound_toggled(bus: String)
 
 ## Touch controls (phones and tablets): round buttons drawn on the HUD.
 const TOUCH_BOMB := Vector2(462, 772)
@@ -41,7 +42,18 @@ const PHASE2_TEXT := {
 	"brood": ["THE BROOD MOTHER BURROWS", "Watch where she comes up"],
 	"colossus": ["THE COLOSSUS RAMPAGES", "Sweeping smashes and thrown rocks"],
 }
+## How each boss fights, shown as it arrives.
+const BOSS_INTRO := {
+	"warden": ["THE WARDEN", "It charges down red lanes: move out"],
+	"brood": ["BROOD MOTHER", "Clear her spawn and dodge the green spit"],
+	"colossus": ["THE COLOSSUS", "Stand in the lane that isn't red"],
+}
+const TITLE_COLOR := Color(1.0, 0.62, 0.2)
 var _stats: Label
+var _progress: ProgressBar
+var _progress_label: Label
+var _sound_row: HBoxContainer
+var _default_action: Callable  # what Enter does on the open screen
 var _play: Control
 var _overlay: ColorRect
 var _title: Label
@@ -80,6 +92,15 @@ func _ready() -> void:
 	notch.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_boss_bar.add_child(notch)
 	_play.add_child(_boss_box)
+
+	# How far along the road the boss is.
+	_progress = _bar(Color(0.95, 0.75, 0.2), 6)
+	_progress.position = Vector2(16, 48)
+	_progress.size = Vector2(380, 6)
+	_play.add_child(_progress)
+	_progress_label = _text("BOSS", 15, HORIZONTAL_ALIGNMENT_LEFT)
+	_progress_label.position = Vector2(404, 39)
+	_play.add_child(_progress_label)
 
 	var pbox := VBoxContainer.new()
 	pbox.position = Vector2(16, 880)
@@ -144,7 +165,8 @@ func _ready() -> void:
 	box.custom_minimum_size = Vector2(380, 0)
 	box.add_theme_constant_override("separation", 18)
 	center.add_child(box)
-	_title = _text("", 46, HORIZONTAL_ALIGNMENT_CENTER)
+	_title = _text("", 52, HORIZONTAL_ALIGNMENT_CENTER)
+	_title.add_theme_constant_override("outline_size", 12)
 	box.add_child(_title)
 	_sub = _text("", 22, HORIZONTAL_ALIGNMENT_CENTER)
 	_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -152,6 +174,19 @@ func _ready() -> void:
 	_buttons = VBoxContainer.new()
 	_buttons.add_theme_constant_override("separation", 12)
 	box.add_child(_buttons)
+	_sound_row = HBoxContainer.new()
+	_sound_row.add_theme_constant_override("separation", 12)
+	box.add_child(_sound_row)
+	for bus in GameAudio.BUSES:
+		var b := Button.new()
+		b.name = bus
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 48)
+		b.focus_mode = Control.FOCUS_NONE
+		b.add_theme_font_size_override("font_size", 19)
+		_style(b, Color(0.1, 0.13, 0.18))
+		b.pressed.connect(func() -> void: sound_toggled.emit(bus))
+		_sound_row.add_child(b)
 
 
 ## A round on-screen button that reacts to touches directly (several fingers at once).
@@ -247,18 +282,55 @@ func _bar(color: Color, height: int) -> ProgressBar:
 	return b
 
 
+func show_sound(on: Dictionary) -> void:
+	for bus: String in on:
+		(_sound_row.get_node(bus) as Button).text = "%s: %s" % [bus, "on" if on[bus] else "off"]
+
+
+## Enter: the first button of whichever screen is open.
+func press_default() -> void:
+	if _overlay.visible and _default_action.is_valid():
+		_default_action.call()
+
+
+## Solid, outlined buttons that stand out from the dimmed game behind them.
+func _style(b: Button, color: Color) -> void:
+	for state in ["normal", "hover", "pressed"]:
+		var s := StyleBoxFlat.new()
+		s.bg_color = color if state == "normal" else (color.lightened(0.15) if state == "hover" else color.darkened(0.2))
+		s.border_color = color.lightened(0.3)
+		s.set_border_width_all(2)
+		s.set_corner_radius_all(8)
+		b.add_theme_stylebox_override(state, s)
+	b.add_theme_color_override("font_color", Color(1, 1, 1))
+
+
 func _button(text: String, action: Callable) -> void:
 	var b := Button.new()
 	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	# The first button on a screen is the main one: orange, and Enter presses it.
+	if not _default_action.is_valid():
+		_default_action = action
+		_style(b, Color(0.72, 0.3, 0.08))
+	else:
+		_style(b, Color(0.15, 0.2, 0.28))
 	b.custom_minimum_size = Vector2(0, 56)
 	b.add_theme_font_size_override("font_size", 24)
 	b.pressed.connect(action)
 	_buttons.add_child(b)
 
 
-func _screen(title: String, sub: String) -> void:
+func _screen(title: String, sub: String, color: Color = Color(1, 1, 1), dim: float = 0.72) -> void:
+	_title.add_theme_color_override("font_color", color)
+	_overlay.color.a = dim
+	if _banner_tw != null:
+		_banner_tw.kill()
+	_banner.modulate.a = 0.0
+	_banner_sub.modulate.a = 0.0
 	for c in _buttons.get_children():
 		c.queue_free()
+	_default_action = Callable()
 	_title.text = title
 	_sub.text = sub
 	_overlay.visible = true
@@ -267,9 +339,9 @@ func _screen(title: String, sub: String) -> void:
 func show_title(bests: Array[int]) -> void:
 	_play.visible = false
 	if touch:
-		_screen("DEADLANE", "Drag anywhere to steer. Your squad fires on its own.\nHold FIRE to use a power-up weapon.\nTap BOMB to throw a bomb.")
+		_screen("DEADLANE", "Drag anywhere to steer. Your squad fires on its own.\nHold FIRE to use a power-up weapon.\nTap BOMB to throw a bomb.", TITLE_COLOR, 0.6)
 	else:
-		_screen("DEADLANE", "Steer with the mouse or A / D. Your squad fires on its own.\nHold SPACE or right-click to fire a power-up weapon.\nPress E or left-click to throw a bomb.")
+		_screen("DEADLANE", "Steer with the mouse or A / D. Your squad fires on its own.\nHold SPACE or right-click to fire a power-up weapon.\nPress E or left-click to throw a bomb.", TITLE_COLOR, 0.6)
 	for i in Levels.count():
 		var best := ("   best %d" % bests[i]) if bests[i] > 0 else ""
 		_button("%d. %s%s" % [i + 1, Levels.NAMES[i], best], func() -> void: start_level.emit(i))
@@ -293,9 +365,19 @@ func show_pause() -> void:
 	_button("Quit to title", func() -> void: back_to_title.emit())
 
 
-func show_end(won: bool, level: int, score: int, best: int) -> void:
-	var sub := "Score %d\nBest %d" % [score, best]
-	_screen("Level clear" if won else "Squad wiped out", sub)
+func show_end(sim: Sim, level: int, new_best: bool, best: int) -> void:
+	var won := sim.won
+	var sub := "Score %d%s\n" % [sim.score, "   New best!" if new_best else "   (best %d)" % best]
+	sub += "%d zombies killed" % sim.kills
+	if won:
+		sub += "\n%d of %d soldiers made it" % [sim.count(), Sim.MAX_SQUAD]
+	elif sim.boss != null:
+		sub += "\n%s had %d%% health left" % [Levels.BOSS_NAMES[sim.boss.boss_kind],
+				int(ceil(100.0 * sim.boss.hp / sim.boss.max_hp))]
+	else:
+		sub += "\nYou got %d%% of the way to the boss" % int(100.0 * sim.dist / float(sim.level_def["length"]))
+	_screen("Level clear" if won else "Squad wiped out", sub,
+			Color(0.5, 1.0, 0.55) if won else Color(1.0, 0.4, 0.3))
 	if won and level + 1 < Levels.count():
 		_button("Next level", func() -> void: start_level.emit(level + 1))
 	_button("Play again" if won else "Retry", func() -> void: start_level.emit(level))
@@ -321,9 +403,17 @@ func boss_phase2(kind: String) -> void:
 	banner(t[0], t[1])
 
 
+func boss_intro(kind: String) -> void:
+	var t: Array = BOSS_INTRO[kind]
+	banner(t[0], t[1])
+
+
 func update_play(sim: Sim) -> void:
 	_score.text = str(sim.score)
 	var b := sim.boss
+	_progress.visible = b == null
+	_progress_label.visible = b == null
+	_progress.value = sim.dist / (float(sim.level_def["length"]) - Sim.SPAWN_AHEAD)
 	_boss_box.visible = b != null and b.alive
 	if b != null and b.alive:
 		_boss_name.text = Levels.BOSS_NAMES[b.boss_kind] + ("   (underground)" if b.state == "burrow" else "")
